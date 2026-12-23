@@ -1,0 +1,77 @@
+name: 'AegisCert Proof-Carrying PR Verifier'
+description: 'Verify offline .acert, DIMACS+LRAT, VIPR 1.0 MILP, Metamath .mm, or in-toto DSSE v1.0 proofs in CI'
+branding:
+  icon: 'check-circle'
+  color: 'green'
+
+inputs:
+  mode:
+    description: 'Verification mode: acert | lrat | vipr | mm | dsse | self-test'
+    required: false
+    default: 'acert'
+  file:
+    description: 'Primary proof file (.acert, .vipr, .mm, or .dsse.json)'
+    required: false
+    default: ''
+  cnf:
+    description: 'DIMACS CNF file (for mode: lrat)'
+    required: false
+    default: ''
+  lrat:
+    description: 'ASCII LRAT proof file (for mode: lrat)'
+    required: false
+    default: ''
+  pubkey:
+    description: 'Optional Ed25519 public key file (for mode: dsse or signed acert)'
+    required: false
+    default: ''
+
+outputs:
+  result-json:
+    description: 'JSON verification output from aegiscert'
+    value: ${{ steps.verify.outputs.result-json }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Build aegiscert
+      shell: bash
+      run: make -C "${GITHUB_ACTION_PATH}" build
+
+    - name: Run aegiscert verification
+      id: verify
+      shell: bash
+      env:
+        AC_MODE: ${{ inputs.mode }}
+        AC_FILE: ${{ inputs.file }}
+        AC_CNF: ${{ inputs.cnf }}
+        AC_LRAT: ${{ inputs.lrat }}
+        AC_PUBKEY: ${{ inputs.pubkey }}
+      run: |
+        BIN="${GITHUB_ACTION_PATH}/bin/aegiscert"
+        case "${AC_MODE}" in
+          self-test)
+            OUT="$("${BIN}" self-test --json)"
+            ;;
+          acert)
+            OUT="$("${BIN}" verify "${AC_FILE}" --json)"
+            ;;
+          lrat)
+            OUT="$("${BIN}" verify-raw --cnf "${AC_CNF}" --lrat "${AC_LRAT}" --json)"
+            ;;
+          vipr)
+            OUT="$("${BIN}" verify-raw --vipr "${AC_FILE}" --json)"
+            ;;
+          mm)
+            OUT="$("${BIN}" verify-raw --mm "${AC_FILE}" --json)"
+            ;;
+          dsse)
+            OUT="$("${BIN}" dsse-verify --envelope "${AC_FILE}" --pubkey "${AC_PUBKEY}" --json)"
+            ;;
+          *)
+            echo "ERROR: unsupported mode: ${AC_MODE}" >&2
+            exit 1
+            ;;
+        esac
+        echo "${OUT}"
+        echo "result-json=${OUT}" >> "${GITHUB_OUTPUT}"

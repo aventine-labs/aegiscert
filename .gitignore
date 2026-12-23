@@ -1,0 +1,10 @@
+/bin/
+/obj/
+/dist/
+rocq/*.vo
+rocq/*.vok
+rocq/*.vos
+rocq/*.glob
+rocq/.*.aux
+*.acert
+*.svg

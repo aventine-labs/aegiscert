@@ -1,0 +1,714 @@
+(*
+  @doc_ref: DOC-117 | @work_order: AL-DEV-645 (AL-CAP-0080, AL-CAP-0087)
+  ==============================================================================
+  CAKEML EXACT ARBITRARY-PRECISION VIPR 1.0 CERTIFICATE CHECKER (cake_vipr.cml)
+  Compiled via HOL4-verified CakeML compiler v3671 (~/.local/bin/cake) into
+  verified x86-64 machine code (~/.local/bin/cake_vipr).
+  Implements VIPR 1.0 (VER, VAR, INT, OBJ, CON, RTP, SOL, DER: asm/lin/rnd/uns/sol)
+  using CakeML unbounded mathematical integers (Rat p q, q > 0, gcd(|p|,q) = 1).
+  Strict Rule 6: Zero em-dashes and zero en-dashes.
+  ==============================================================================
+*)
+
+exception ViprError string;
+
+datatype rat = Rat int int;
+datatype sense = SenseL | SenseG | SenseE;
+datatype bound = NegInf | PosInf | Fin rat;
+datatype rtp = RtpInfeas | RtpRange bound bound;
+datatype objsense = ObjMin | ObjMax;
+datatype con = Con sense rat ((int * rat) list) bool (int list) int bool;
+
+fun fail msg = raise ViprError msg;
+
+val rat_zero = Rat 0 1;
+val rat_one = Rat 1 1;
+
+fun mk_rat p q =
+  if q = 0 then fail "zero denominator in rational"
+  else
+    let
+      val np = if q < 0 then ~p else p
+      val nq = if q < 0 then ~q else q
+    in
+      if np = 0 then Rat 0 1
+      else
+        let
+          val g = Int.gcd (Int.abs np) nq
+        in
+          Rat (np div g) (nq div g)
+        end
+    end;
+
+fun rat_is_zero r =
+  case r of Rat p _ => p = 0;
+
+fun rat_is_int r =
+  case r of Rat _ q => q = 1;
+
+fun rat_sgn r =
+  case r of Rat p _ => if p > 0 then 1 else if p < 0 then ~1 else 0;
+
+fun rat_neg r =
+  case r of Rat p q => Rat (~p) q;
+
+fun rat_add r1 r2 =
+  case (r1, r2) of
+    (Rat p1 q1, Rat p2 q2) => mk_rat (p1 * q2 + p2 * q1) (q1 * q2);
+
+fun rat_sub r1 r2 =
+  case (r1, r2) of
+    (Rat p1 q1, Rat p2 q2) => mk_rat (p1 * q2 - p2 * q1) (q1 * q2);
+
+fun rat_mul r1 r2 =
+  case (r1, r2) of
+    (Rat p1 q1, Rat p2 q2) => mk_rat (p1 * p2) (q1 * q2);
+
+fun rat_cmp r1 r2 =
+  case (r1, r2) of
+    (Rat p1 q1, Rat p2 q2) =>
+      let
+        val lhs = p1 * q2
+        val rhs = p2 * q1
+      in
+        if lhs < rhs then ~1 else if lhs > rhs then 1 else 0
+      end;
+
+fun rat_eq r1 r2 = (rat_cmp r1 r2 = 0);
+fun rat_lt r1 r2 = (rat_cmp r1 r2 < 0);
+fun rat_gt r1 r2 = (rat_cmp r1 r2 > 0);
+fun rat_leq r1 r2 = (rat_cmp r1 r2 <= 0);
+fun rat_geq r1 r2 = (rat_cmp r1 r2 >= 0);
+
+fun rat_floor r =
+  case r of
+    Rat p q =>
+      if p >= 0 then Rat (p div q) 1
+      else
+        let val ap = ~p in
+          Rat (~((ap + q - 1) div q)) 1
+        end;
+
+fun rat_ceil r =
+  case r of
+    Rat p q =>
+      if p >= 0 then Rat ((p + q - 1) div q) 1
+      else
+        let val ap = ~p in
+          Rat (~(ap div q)) 1
+        end;
+
+(* Exact digit parser independent of SML ~ vs - conventions *)
+fun parse_uint_chars cs acc =
+  case cs of
+    [] => acc
+  | c :: rest =>
+      if Char.isDigit c then
+        parse_uint_chars rest (acc * 10 + (Char.ord c - Char.ord #"0"))
+      else fail "invalid integer digit";
+
+fun parse_int_str s =
+  let val cs = String.explode s in
+    case cs of
+      [] => fail "empty integer token"
+    | #"-" :: rest =>
+        if rest = [] then fail "lone minus" else ~(parse_uint_chars rest 0)
+    | #"~" :: rest =>
+        if rest = [] then fail "lone tilde" else ~(parse_uint_chars rest 0)
+    | #"+" :: rest =>
+        if rest = [] then fail "lone plus" else parse_uint_chars rest 0
+    | _ => parse_uint_chars cs 0
+  end;
+
+fun pow10 k = if k <= 0 then 1 else 10 * pow10 (k - 1);
+
+fun parse_rat_base s =
+  case String.fields (fn c => c = #"/") s of
+    [num_s, den_s] =>
+      let
+        val p = parse_int_str num_s
+        val q = parse_int_str den_s
+      in
+        if q <= 0 then fail "non-positive rational denominator"
+        else mk_rat p q
+      end
+  | [dec_s] =>
+      (case String.fields (fn c => c = #".") dec_s of
+        [int_s] => Rat (parse_int_str int_s) 1
+      | [int_s, frac_s] =>
+          let
+            val fcs = String.explode frac_s
+            val fval = parse_uint_chars fcs 0
+            val scale = pow10 (List.length fcs)
+            val ics = String.explode int_s
+            val neg = (case ics of #"-" :: _ => True | #"~" :: _ => True | _ => False)
+            val mag_i =
+              (case ics of
+                [] => 0
+              | #"-" :: r => if r = [] then 0 else parse_uint_chars r 0
+              | #"~" :: r => if r = [] then 0 else parse_uint_chars r 0
+              | #"+" :: r => if r = [] then 0 else parse_uint_chars r 0
+              | _ => parse_uint_chars ics 0)
+            val total_num = mag_i * scale + fval
+          in
+            mk_rat (if neg then ~total_num else total_num) scale
+          end
+      | _ => fail ("malformed rational token: " ^ s))
+  | _ => fail ("malformed fraction token: " ^ s);
+
+fun parse_rat_str s =
+  case String.fields (fn c => c = #"e" orelse c = #"E") s of
+    [base_s] => parse_rat_base base_s
+  | [base_s, exp_s] =>
+      let
+        val b = parse_rat_base base_s
+        val e = parse_int_str exp_s
+      in
+        if e >= 0 then rat_mul b (Rat (pow10 e) 1)
+        else rat_mul b (mk_rat 1 (pow10 (~e)))
+      end
+  | _ => fail ("malformed scientific rational: " ^ s);
+
+(* Sparse canonical linear combinations sorted strictly by variable index *)
+fun vec_insert idx coef v =
+  if rat_is_zero coef then v
+  else
+    case v of
+      [] => [(idx, coef)]
+    | (j, c) :: rest =>
+        if idx < j then (idx, coef) :: v
+        else if idx = j then
+          let val s = rat_add c coef in
+            if rat_is_zero s then rest else (j, s) :: rest
+          end
+        else (j, c) :: vec_insert idx coef rest;
+
+fun vec_scale lam v =
+  if rat_is_zero lam then []
+  else List.map (fn (i, c) => (i, rat_mul lam c)) v;
+
+fun vec_add u v =
+  case (u, v) of
+    ([], _) => v
+  | (_, []) => u
+  | ((i, a) :: us, (j, b) :: vs) =>
+      if i < j then (i, a) :: vec_add us v
+      else if j < i then (j, b) :: vec_add u vs
+      else
+        let val s = rat_add a b in
+          if rat_is_zero s then vec_add us vs else (i, s) :: vec_add us vs
+        end;
+
+fun vec_eq u v =
+  case (u, v) of
+    ([], []) => True
+  | ((i, a) :: us, (j, b) :: vs) =>
+      (i = j) andalso rat_eq a b andalso vec_eq us vs
+  | _ => False;
+
+fun vec_dot u v =
+  case (u, v) of
+    ([], _) => rat_zero
+  | (_, []) => rat_zero
+  | ((i, a) :: us, (j, b) :: vs) =>
+      if i < j then vec_dot us v
+      else if j < i then vec_dot u vs
+      else rat_add (rat_mul a b) (vec_dot us vs);
+
+fun can_round_vec int_arr v =
+  case v of
+    [] => True
+  | (i, r) :: rest =>
+      Array.sub int_arr i andalso rat_is_int r andalso can_round_vec int_arr rest;
+
+(* Sorted assumption-index sets *)
+fun aset_union a b =
+  case (a, b) of
+    ([], _) => b
+  | (_, []) => a
+  | (x :: xs, y :: ys) =>
+      if x < y then x :: aset_union xs b
+      else if y < x then y :: aset_union a ys
+      else x :: aset_union xs ys;
+
+fun aset_remove k a =
+  case a of
+    [] => []
+  | x :: xs =>
+      if x < k then x :: aset_remove k xs
+      else if x = k then xs
+      else a;
+
+fun int_list_mem k xs =
+  case xs of
+    [] => False
+  | x :: rest => if x = k then True else int_list_mem k rest;
+
+(* Constraint predicates: absurdity, tautology, domination *)
+fun sense_sgn s =
+  case s of SenseG => 1 | SenseE => 0 | SenseL => ~1;
+
+fun is_absurd s rhs lhs =
+  case lhs of
+    _ :: _ => False
+  | [] =>
+      (case s of
+        SenseG => rat_gt rhs rat_zero
+      | SenseL => rat_lt rhs rat_zero
+      | SenseE => not (rat_eq rhs rat_zero));
+
+fun is_tautology s rhs lhs =
+  case lhs of
+    _ :: _ => False
+  | [] =>
+      (case s of
+        SenseG => rat_leq rhs rat_zero
+      | SenseL => rat_geq rhs rat_zero
+      | SenseE => rat_eq rhs rat_zero);
+
+fun dominates s1 r1 l1 s2 r2 l2 =
+  if is_absurd s1 r1 l1 then True
+  else if is_tautology s2 r2 l2 then True
+  else if not (vec_eq l1 l2) then False
+  else
+    case s2 of
+      SenseG => (s1 = SenseG orelse s1 = SenseE) andalso rat_geq r1 r2
+    | SenseL => (s1 = SenseL orelse s1 = SenseE) andalso rat_leq r1 r2
+    | SenseE => (s1 = SenseE) andalso rat_eq r1 r2;
+
+fun sat_by_sol s rhs lhs sol =
+  let val v = vec_dot lhs sol in
+    case s of
+      SenseG => rat_geq v rhs
+    | SenseL => rat_leq v rhs
+    | SenseE => rat_eq v rhs
+  end;
+
+(* Line comment stripping and brace-padded whitespace tokenizer *)
+fun strip_comment_chars cs =
+  case cs of
+    [] => []
+  | #"%" :: _ => []
+  | #"{" :: rest => #" " :: #"{" :: #" " :: strip_comment_chars rest
+  | #"}" :: rest => #" " :: #"}" :: #" " :: strip_comment_chars rest
+  | c :: rest => c :: strip_comment_chars rest;
+
+fun tokenize_lines lines acc =
+  case lines of
+    [] => List.concat (List.rev acc)
+  | ln :: rest =>
+      let
+        val clean = String.implode (strip_comment_chars (String.explode ln))
+        val toks = String.tokens Char.isSpace clean
+      in
+        tokenize_lines rest (toks :: acc)
+      end;
+
+(* Imperative cursor over token vector for O(1) zero-stack-blowup streaming *)
+fun next_tok tv pos_ref =
+  let
+    val p = !pos_ref
+    val n = Vector.length tv
+  in
+    if p >= n then fail "unexpected end of VIPR file"
+    else (pos_ref := p + 1; Vector.sub tv p)
+  end;
+
+fun expect_tok expected tv pos_ref =
+  let val t = next_tok tv pos_ref in
+    if t = expected then ()
+    else fail ("expected '" ^ expected ^ "' but got '" ^ t ^ "'")
+  end;
+
+fun skip_n k tv pos_ref =
+  if k <= 0 then ()
+  else (next_tok tv pos_ref; skip_n (k - 1) tv pos_ref);
+
+fun read_int_vars k nvars int_arr tv pos_ref =
+  if k <= 0 then ()
+  else
+    let val idx = parse_int_str (next_tok tv pos_ref) in
+      if idx < 0 orelse idx >= nvars then fail "INT variable index out of bounds"
+      else (Array.update int_arr idx True; read_int_vars (k - 1) nvars int_arr tv pos_ref)
+    end;
+
+fun read_terms k nvars acc tv pos_ref =
+  if k <= 0 then acc
+  else
+    let
+      val idx = parse_int_str (next_tok tv pos_ref)
+      val coef = parse_rat_str (next_tok tv pos_ref)
+    in
+      if idx < 0 orelse idx >= nvars then fail "term variable index out of bounds"
+      else read_terms (k - 1) nvars (vec_insert idx coef acc) tv pos_ref
+    end;
+
+fun parse_sense_tok t =
+  if t = "L" then SenseL
+  else if t = "G" then SenseG
+  else if t = "E" then SenseE
+  else fail ("invalid constraint sense: " ^ t);
+
+fun read_constraint nvars obj_vec tv pos_ref =
+  let
+    val _ = next_tok tv pos_ref (* constraint label *)
+    val s = parse_sense_tok (next_tok tv pos_ref)
+    val rhs = parse_rat_str (next_tok tv pos_ref)
+    val spec_tok = next_tok tv pos_ref
+    val (lhs, is_obj) =
+      if spec_tok = "OBJ" then (obj_vec, True)
+      else
+        let
+          val p = parse_int_str spec_tok
+          val _ = if p < 0 then fail "negative term count" else ()
+          val v = read_terms p nvars [] tv pos_ref
+        in
+          (v, vec_eq v obj_vec)
+        end
+  in
+    (s, rhs, lhs, is_obj)
+  end;
+
+fun read_problem_cons i m nvars obj_vec con_arr tv pos_ref =
+  if i >= m then ()
+  else
+    let
+      val (s, rhs, lhs, is_obj) = read_constraint nvars obj_vec tv pos_ref
+    in
+      (Array.update con_arr i (Con s rhs lhs is_obj [] (~1) False);
+       read_problem_cons (i + 1) m nvars obj_vec con_arr tv pos_ref)
+    end;
+
+fun parse_bound_tok is_lower t =
+  if is_lower andalso t = "-inf" then NegInf
+  else if (not is_lower) andalso t = "inf" then PosInf
+  else Fin (parse_rat_str t);
+
+fun check_sol_against_cons j m con_arr int_arr nvars sol =
+  let
+    fun check_ints v =
+      case v of
+        [] => ()
+      | (idx, r) :: rest =>
+          if Array.sub int_arr idx andalso (not (rat_is_int r)) then
+            fail "non-integral value assigned to integer variable in SOL"
+          else check_ints rest
+    fun loop i =
+      if i >= m then ()
+      else
+        case Array.sub con_arr i of
+          Con s rhs lhs _ _ _ _ =>
+            if sat_by_sol s rhs lhs sol then loop (i + 1)
+            else fail "solution in SOL violates problem constraint"
+  in
+    (check_ints sol; loop j)
+  end;
+
+fun read_solutions i s_cnt m nvars obj_sense obj_vec con_arr int_arr best_opt tv pos_ref =
+  if i >= s_cnt then best_opt
+  else
+    let
+      val _ = next_tok tv pos_ref (* solution name *)
+      val p = parse_int_str (next_tok tv pos_ref)
+      val _ = if p < 0 then fail "negative SOL pair count" else ()
+      val sol = read_terms p nvars [] tv pos_ref
+      val _ = check_sol_against_cons 0 m con_arr int_arr nvars sol
+      val oval = vec_dot obj_vec sol
+      val next_best =
+        case best_opt of
+          None => Some oval
+        | Some b =>
+            (case obj_sense of
+              ObjMin => if rat_lt oval b then Some oval else Some b
+            | ObjMax => if rat_gt oval b then Some oval else Some b)
+    in
+      read_solutions (i + 1) s_cnt m nvars obj_sense obj_vec con_arr int_arr next_best tv pos_ref
+    end;
+
+fun fetch_alive_con con_arr cur_idx ref_idx =
+  if ref_idx < 0 orelse ref_idx >= cur_idx then
+    fail "derivation references out-of-range constraint index"
+  else
+    case Array.sub con_arr ref_idx of
+      Con s rhs lhs is_obj asms max_ref trashed =>
+        if trashed orelse (max_ref >= 0 andalso cur_idx > max_ref) then
+          fail "derivation references constraint beyond its max_ref_idx lifetime"
+        else Con s rhs lhs is_obj asms max_ref trashed;
+
+fun read_lincomb k cur_idx con_arr seen has_pos has_neg acc_lhs acc_rhs acc_asms tv pos_ref =
+  if k <= 0 then
+    let
+      val s =
+        if has_pos andalso has_neg then fail "unsuitable linear combination signs"
+        else if has_pos then SenseG
+        else if has_neg then SenseL
+        else SenseE
+    in
+      (s, acc_rhs, acc_lhs, acc_asms)
+    end
+  else
+    let
+      val cidx = parse_int_str (next_tok tv pos_ref)
+      val _ = if int_list_mem cidx seen then fail "duplicate index in linear combination" else ()
+      val lam = parse_rat_str (next_tok tv pos_ref)
+      val Con cs crhs clhs _ casms _ _ = fetch_alive_con con_arr cur_idx cidx
+      val ps = rat_sgn lam * sense_sgn cs
+      val np = has_pos orelse (ps > 0)
+      val nn = has_neg orelse (ps < 0)
+      val _ = if np andalso nn then fail "unsuitable linear combination signs" else ()
+      val nlhs = vec_add acc_lhs (vec_scale lam clhs)
+      val nrhs = rat_add acc_rhs (rat_mul lam crhs)
+      val nasms = aset_union acc_asms casms
+    in
+      read_lincomb (k - 1) cur_idx con_arr (cidx :: seen) np nn nlhs nrhs nasms tv pos_ref
+    end;
+
+fun check_valid_split int_arr s1 r1 l1 s2 r2 l2 =
+  if not (vec_eq l1 l2) then False
+  else if not (can_round_vec int_arr l1) then False
+  else
+    case (s1, s2) of
+      (SenseL, SenseG) => rat_is_int r1 andalso rat_eq r2 (rat_add r1 rat_one)
+    | (SenseG, SenseL) => rat_is_int r2 andalso rat_eq r1 (rat_add r2 rat_one)
+    | _ => False;
+
+fun check_rtp_proven rtp obj_sense obj_vec best_opt con_arr last_idx =
+  case Array.sub con_arr last_idx of
+    Con s rhs lhs _ asms _ _ =>
+      if not (asms = []) then False
+      else
+        case rtp of
+          RtpInfeas => is_absurd s rhs lhs
+        | RtpRange lb ub =>
+            (case obj_sense of
+              ObjMin =>
+                let
+                  val ub_ok =
+                    (case ub of
+                      PosInf => True
+                    | NegInf => False
+                    | Fin u => (case best_opt of None => False | Some b => rat_leq b u))
+                  val lb_ok =
+                    (case lb of
+                      NegInf => True
+                    | PosInf => is_absurd s rhs lhs
+                    | Fin l => dominates s rhs lhs SenseG l obj_vec)
+                in
+                  ub_ok andalso lb_ok
+                end
+            | ObjMax =>
+                let
+                  val lb_ok =
+                    (case lb of
+                      NegInf => True
+                    | PosInf => False
+                    | Fin l => (case best_opt of None => False | Some b => rat_geq b l))
+                  val ub_ok =
+                    (case ub of
+                      PosInf => True
+                    | NegInf => is_absurd s rhs lhs
+                    | Fin u => dominates s rhs lhs SenseL u obj_vec)
+                in
+                  lb_ok andalso ub_ok
+                end);
+
+fun verify_derivations i d m nvars obj_sense obj_integral obj_vec best_opt rtp con_arr int_arr tv pos_ref =
+  if i >= d then False
+  else
+    let
+      val cur_idx = m + i
+      val (ts, trhs, tlhs, tis_obj) = read_constraint nvars obj_vec tv pos_ref
+      val _ = expect_tok "{" tv pos_ref
+      val kind = next_tok tv pos_ref
+      val asms =
+        if kind = "asm" then
+          (expect_tok "}" tv pos_ref; [cur_idx])
+        else if kind = "lin" then
+          let
+            val p = parse_int_str (next_tok tv pos_ref)
+            val _ = if p < 0 then fail "negative lin count" else ()
+            val (ds, drhs, dlhs, dasms) = read_lincomb p cur_idx con_arr [] False False [] rat_zero [] tv pos_ref
+            val _ = expect_tok "}" tv pos_ref
+            val _ = if dominates ds drhs dlhs ts trhs tlhs then ()
+                    else fail "lin combination does not dominate target constraint"
+          in
+            dasms
+          end
+        else if kind = "rnd" then
+          let
+            val p = parse_int_str (next_tok tv pos_ref)
+            val _ = if p < 0 then fail "negative rnd count" else ()
+            val (ds, drhs, dlhs, dasms) = read_lincomb p cur_idx con_arr [] False False [] rat_zero [] tv pos_ref
+            val _ = expect_tok "}" tv pos_ref
+            val _ = if can_round_vec int_arr dlhs then ()
+                    else fail "rnd applied to non-integer variable or fractional coefficient"
+            val (rs, rrhs, rlhs) =
+              (case ds of
+                SenseG => (SenseG, rat_ceil drhs, dlhs)
+              | SenseL => (SenseL, rat_floor drhs, dlhs)
+              | SenseE =>
+                  if rat_is_int drhs then (SenseE, drhs, dlhs)
+                  else (SenseG, rat_one, []))
+            val _ = if dominates rs rrhs rlhs ts trhs tlhs then ()
+                    else fail "rnd constraint does not dominate target constraint"
+          in
+            dasms
+          end
+        else if kind = "uns" then
+          let
+            val i1 = parse_int_str (next_tok tv pos_ref)
+            val l1 = parse_int_str (next_tok tv pos_ref)
+            val i2 = parse_int_str (next_tok tv pos_ref)
+            val l2 = parse_int_str (next_tok tv pos_ref)
+            val _ = expect_tok "}" tv pos_ref
+            val Con s_i1 r_i1 v_i1 _ a_i1 _ _ = fetch_alive_con con_arr cur_idx i1
+            val Con s_l1 r_l1 v_l1 _ _ _ _ = fetch_alive_con con_arr cur_idx l1
+            val Con s_i2 r_i2 v_i2 _ a_i2 _ _ = fetch_alive_con con_arr cur_idx i2
+            val Con s_l2 r_l2 v_l2 _ _ _ _ = fetch_alive_con con_arr cur_idx l2
+            val _ = if dominates s_i1 r_i1 v_i1 ts trhs tlhs andalso dominates s_i2 r_i2 v_i2 ts trhs tlhs then ()
+                    else fail "uns branch does not dominate target constraint"
+            val _ = if check_valid_split int_arr s_l1 r_l1 v_l1 s_l2 r_l2 v_l2 then ()
+                    else fail "uns assumptions do not form exhaustive integer split"
+          in
+            aset_union (aset_remove l1 a_i1) (aset_remove l2 a_i2)
+          end
+        else if kind = "sol" then
+          let
+            val _ = expect_tok "}" tv pos_ref
+            val best_val =
+              (case best_opt of
+                None => fail "sol derivation used without verified feasible solution"
+              | Some b => b)
+            val cutoff =
+              (case obj_sense of
+                ObjMin => if obj_integral then rat_sub best_val rat_one else best_val
+              | ObjMax => if obj_integral then rat_add best_val rat_one else best_val)
+            val _ = if vec_eq tlhs obj_vec then () else fail "sol derivation must match OBJ"
+            val _ =
+              (case obj_sense of
+                ObjMin => if ts = SenseL andalso rat_geq trhs cutoff then () else fail "invalid min sol cutoff"
+              | ObjMax => if ts = SenseG andalso rat_leq trhs cutoff then () else fail "invalid max sol cutoff")
+          in
+            []
+          end
+        else fail ("unknown derivation kind: " ^ kind)
+      val ref_idx = parse_int_str (next_tok tv pos_ref)
+      val trashed_now = (i < d - 1) andalso (ref_idx >= 0) andalso (ref_idx <= cur_idx)
+      val _ = Array.update con_arr cur_idx (Con ts trhs tlhs tis_obj asms ref_idx trashed_now)
+    in
+      if check_rtp_proven rtp obj_sense obj_vec best_opt con_arr cur_idx then True
+      else verify_derivations (i + 1) d m nvars obj_sense obj_integral obj_vec best_opt rtp con_arr int_arr tv pos_ref
+    end;
+
+fun verify_vipr_file path =
+  let
+    val lines =
+      (case TextIO.inputLinesFile #"\n" path of
+        None => fail ("cannot open VIPR file: " ^ path)
+      | Some ls => ls)
+    val toks = tokenize_lines lines []
+    val tv = Vector.fromList toks
+    val pos_ref = Ref 0
+
+    val _ = expect_tok "VER" tv pos_ref
+    val ver = next_tok tv pos_ref
+    val _ = if ver = "1.0" orelse ver = "1.1" then () else fail ("unsupported VIPR version: " ^ ver)
+
+    val _ = expect_tok "VAR" tv pos_ref
+    val nvars = parse_int_str (next_tok tv pos_ref)
+    val _ = if nvars < 0 then fail "negative VAR count" else ()
+    val _ = skip_n nvars tv pos_ref
+
+    val _ = expect_tok "INT" tv pos_ref
+    val nints = parse_int_str (next_tok tv pos_ref)
+    val _ = if nints < 0 orelse nints > nvars then fail "invalid INT count" else ()
+    val int_arr = Array.array nvars False
+    val _ = read_int_vars nints nvars int_arr tv pos_ref
+
+    val _ = expect_tok "OBJ" tv pos_ref
+    val os_tok = next_tok tv pos_ref
+    val obj_sense =
+      if os_tok = "min" then ObjMin
+      else if os_tok = "max" then ObjMax
+      else fail ("invalid OBJ sense: " ^ os_tok)
+    val obj_k = parse_int_str (next_tok tv pos_ref)
+    val _ = if obj_k < 0 then fail "negative OBJ term count" else ()
+    val obj_vec = read_terms obj_k nvars [] tv pos_ref
+    val obj_integral = can_round_vec int_arr obj_vec
+
+    val _ = expect_tok "CON" tv pos_ref
+    val m = parse_int_str (next_tok tv pos_ref)
+    val b = parse_int_str (next_tok tv pos_ref)
+    val _ = if m < 0 orelse b < 0 orelse b > m then fail "invalid CON header counts" else ()
+
+    (* Peek ahead requires knowing DER count only after RTP and SOL, so store initial CON in temporary array *)
+    val init_con_arr = Array.array m (Con SenseE rat_zero [] False [] (~1) False)
+    val _ = read_problem_cons 0 m nvars obj_vec init_con_arr tv pos_ref
+
+    val _ = expect_tok "RTP" tv pos_ref
+    val rtp_tok = next_tok tv pos_ref
+    val rtp =
+      if rtp_tok = "infeas" then RtpInfeas
+      else if rtp_tok = "range" then
+        let
+          val lb = parse_bound_tok True (next_tok tv pos_ref)
+          val ub = parse_bound_tok False (next_tok tv pos_ref)
+        in
+          RtpRange lb ub
+        end
+      else fail ("invalid RTP mode: " ^ rtp_tok)
+
+    val _ = expect_tok "SOL" tv pos_ref
+    val s_cnt = parse_int_str (next_tok tv pos_ref)
+    val _ = if s_cnt < 0 then fail "negative SOL count" else ()
+    val _ = if rtp = RtpInfeas andalso s_cnt > 0 then fail "RTP infeas cannot declare feasible solutions" else ()
+    val best_opt = read_solutions 0 s_cnt m nvars obj_sense obj_vec init_con_arr int_arr None tv pos_ref
+
+    val _ = expect_tok "DER" tv pos_ref
+    val d = parse_int_str (next_tok tv pos_ref)
+    val _ = if d < 0 then fail "negative DER count" else ()
+
+    val con_arr = Array.array (m + d) (Con SenseE rat_zero [] False [] (~1) False)
+    val _ = Array.copy init_con_arr con_arr 0
+
+    (* Handle trivial RTP range -inf ub / lb inf satisfied purely by SOL when d = 0 *)
+    val proven_without_der =
+      if d > 0 then False
+      else
+        case rtp of
+          RtpInfeas => False
+        | RtpRange lb ub =>
+            (case obj_sense of
+              ObjMin =>
+                (lb = NegInf) andalso
+                (case ub of PosInf => True | NegInf => False | Fin u => (case best_opt of None => False | Some bv => rat_leq bv u))
+            | ObjMax =>
+                (ub = PosInf) andalso
+                (case lb of NegInf => True | PosInf => False | Fin l => (case best_opt of None => False | Some bv => rat_geq bv l)))
+
+    val ok =
+      if proven_without_der then True
+      else verify_derivations 0 d m nvars obj_sense obj_integral obj_vec best_opt rtp con_arr int_arr tv pos_ref
+  in
+    if ok then () else fail "VIPR relation-to-prove (RTP) not established by derivations"
+  end;
+
+fun find_cert_arg args =
+  case args of
+    [] => fail "usage: cake_vipr <cert.vipr>"
+  | a :: rest =>
+      if String.isPrefix "--" a then find_cert_arg rest else a;
+
+fun main () =
+  (let
+    val path = find_cert_arg (CommandLine.arguments ())
+    val _ = verify_vipr_file path
+  in
+    (print "PASSED ALL CHECKS.\n"; Runtime.exit 0)
+  end)
+  handle ViprError msg =>
+    (TextIO.print_err ("VIPR VERIFICATION FAILED: " ^ msg ^ "\n"); Runtime.exit 1)
+  | _ =>
+    (TextIO.print_err "VIPR VERIFICATION FAILED: runtime exception\n"; Runtime.exit 1);
+
+main ();

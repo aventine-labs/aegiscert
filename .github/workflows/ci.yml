@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  linux-tcb-and-oracles:
+    name: Linux TCB Gates, C++20 Build & ASan+UBSan Hostile Proof Oracles
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Install OpenSSL 3 & compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++ libssl-dev pkg-config
+
+      - name: Verify TCB line ceilings, zero-I/O, zero-axiom gates, lint & build
+        run: |
+          make verify-tcb
+          make lint
+          make build
+          ./bin/aegiscert self-test --json
+
+      - name: Run ASan+UBSan and -O3 hostile proof lab & raw LRAT/VIPR/Metamath/DSSE oracles
+        run: make test
+
+  macos-build-and-oracles:
+    name: macOS arm64 Build & Hostile Proof Oracles
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Install OpenSSL 3 via Homebrew
+        run: brew install openssl@3
+
+      - name: Build & verify on Apple Silicon
+        run: |
+          make verify-tcb
+          make build CXX=clang++
+          make test CXX=clang++
