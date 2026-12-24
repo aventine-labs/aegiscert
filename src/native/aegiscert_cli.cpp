@@ -21,12 +21,15 @@
 //   aegiscert dsse-sign --payload <file> --payload-type <mime> (--seed-hex <hex64> | --demo-seed) [--keyid <id>] --out <out.dsse.json> [--json]
 //   aegiscert dsse-verify [<file.dsse.json> | --envelope <file.dsse.json>] --pubkey <hex64|file> [--expected-payload-type <mime>] [--against-payload <file>] [--json]
 //   aegiscert verify-lean-audit --axioms-csv <file.csv> [--statement-file <Statements.lean> --expected-sha256 <hex64>] [--dsse <env.dsse.json> --pubkey <hex64|file>] [--allow-axiom <name>...] [--zero-axioms] [--forbid-sorry] [--json]
+//   aegiscert spec-readback <file.aeg> [--json]
+//   aegiscert check-locked-spec --spec <locked.aeg.spec> --impl <impl.aeg> [--expected-spec-sha256 <hex64>] [--json]
 // Strict Rule 6: Zero em-dashes and zero en-dashes.
 // ==============================================================================
 
 #include "../../include/aegiscert_kernel.hpp"
 #include "../../include/aegiscert_raw_and_dsse.hpp"
 #include "../../include/aegiscert_lean_audit.hpp"
+#include "../../include/aegiscert_spec_readback.hpp"
 #include "aegis_sys_jcs_receipt.hpp"
 #include <algorithm>
 #include <cctype>
@@ -516,8 +519,14 @@ int main(int argc, char** argv) {
         std::cout << "AegisCert (bin/aegiscert) - Standalone Air-Gapped .acert Proof Verifier & Assurance Passport Kernel\n"
                   << "Usage:\n"
                   << "  aegiscert verify <file.acert> [--against-source <file>] [--revoke-checker <id>] [--require-signature] [--json]\n"
+                  << "  aegiscert verify-raw (--cnf <file.cnf> --lrat <file.lrat> | --vipr <file.vipr> | --mm <file.mm> [--theorem <label>]) [--json]\n"
+                  << "  aegiscert verify-lean-audit --axioms-csv <file.csv> [--statement-file <Statements.lean> --expected-sha256 <hex64>] [--dsse <env.dsse.json> --pubkey <hex64|file>] [--allow-axiom <name>...] [--zero-axioms] [--forbid-sorry] [--json]\n"
+                  << "  aegiscert spec-readback <file.aeg> [--json]\n"
+                  << "  aegiscert check-locked-spec --spec <locked.aeg.spec> --impl <impl.aeg> [--expected-spec-sha256 <hex64>] [--json]\n"
+                  << "  aegiscert dsse-sign --payload <file> --payload-type <mime> (--seed-hex <hex64> | --demo-seed) [--keyid <id>] --out <out.dsse.json> [--json]\n"
+                  << "  aegiscert dsse-verify [<file.dsse.json> | --envelope <file.dsse.json>] --pubkey <hex64|file> [--expected-payload-type <mime>] [--against-payload <file>] [--json]\n"
                   << "  aegiscert inspect <file.acert> [--json]\n"
-                  << "  aegiscert passport <file.acert> [--against-source <file>] [--svg <out.svg>] [--json]\n"
+                  << "  aegiscert passport <file.acert> [--against-source <file>] [--spec <locked.aeg.spec>] [--expected-spec-sha256 <hex64>] [--svg <out.svg>] [--json]\n"
                   << "  aegiscert assumptions <file.acert> [--json]\n"
                   << "  aegiscert dependencies <file.acert> [--json]\n"
                   << "  aegiscert capabilities [--json]\n"
@@ -559,7 +568,7 @@ int main(int argc, char** argv) {
             std::cout << "{\"ok\":true,\"product\":\"AL-PROD-0025\""
                       << ",\"supportedProofCalculi\":[\"TSEITIN_LRAT_RUP_V1\",\"FARKAS_CG_BIGNUM_V1\",\"POLY_RING_Z_MOD2W_V1\",\"POLY_RING_PRIME_MOD_V1\",\"METAMATH_MM_V1\",\"SYNTACTIC_FALSE_V1\"]"
                       << ",\"supportedWitnessChecks\":[\"BOOL_AST_WITNESS\",\"LINEAR_RATIONAL_WITNESS\",\"QF_BV_CIRCUIT_WITNESS\",\"QF_ABV_MCCARTHY_WITNESS\",\"PRIME_MOD_HOMOMORPHISM_WITNESS\"]"
-                      << ",\"supportedAuditModules\":[\"IN_TOTO_DSSE_V1_ED25519\",\"LEAN4_AXIOM_AND_SPEC_AUDIT_V1\"]"
+                      << ",\"supportedAuditModules\":[\"IN_TOTO_DSSE_V1_ED25519\",\"LEAN4_AXIOM_AND_SPEC_AUDIT_V1\",\"LOCKED_SPEC_READBACK_V1\"]"
                       << ",\"orthogonalSignatureValidation\":true"
                       << ",\"offlineAirGapped\":true"
                       << ",\"ruleSoundness\":\"" << corr.rule_soundness_status << "\""
@@ -877,7 +886,10 @@ int main(int argc, char** argv) {
 
     if ((cmd == "verify" || cmd == "passport") && argc >= 3) {
         const std::filesystem::path in_file = argv[2];
+        std::string against_src_path;
         std::string against_src_sha;
+        std::string locked_spec_path;
+        std::string expected_spec_sha;
         std::string svg_out_path;
         std::unordered_set<std::string> revoked;
         bool require_sig = false;
@@ -886,7 +898,12 @@ int main(int argc, char** argv) {
         for (int i = 3; i < argc; ++i) {
             const std::string a = argv[i];
             if (a == "--against-source" && i + 1 < argc) {
-                against_src_sha = sha256_file_hex(argv[++i]);
+                against_src_path = argv[++i];
+                against_src_sha = sha256_file_hex(against_src_path);
+            } else if (a == "--spec" && i + 1 < argc) {
+                locked_spec_path = argv[++i];
+            } else if (a == "--expected-spec-sha256" && i + 1 < argc) {
+                expected_spec_sha = argv[++i];
             } else if (a == "--revoke-checker" && i + 1 < argc) {
                 revoked.insert(argv[++i]);
             } else if (a == "--require-signature") {
@@ -978,12 +995,46 @@ int main(int argc, char** argv) {
         }
 
         if (cmd == "passport") {
-            const auto pass = AegisCertAssurancePassport::generate_passport(art, rep);
+            auto pass = AegisCertAssurancePassport::generate_passport(art, rep);
+            bool has_spec_readback = false;
+            bool spec_fidelity_ok = true;
+            std::string locked_spec_sha;
+            Aegis::Cert::SpecReadback::SpecReadbackReport spec_rb{};
+            if (!locked_spec_path.empty()) {
+                std::string spec_bytes;
+                if (!read_entire_file_bytes(locked_spec_path, spec_bytes) || spec_bytes.empty()) {
+                    spec_fidelity_ok = false;
+                    pass.passport_status = "WITHDRAWN_LOCKED_SPEC_UNREADABLE";
+                } else {
+                    has_spec_readback = true;
+                    spec_rb = Aegis::Cert::SpecReadback::generate_spec_readback_bytes(spec_bytes);
+                    locked_spec_sha = spec_rb.file_sha256;
+                    if (!expected_spec_sha.empty() &&
+                        Aegis::Cert::SpecReadback::sr_to_lower(expected_spec_sha) != locked_spec_sha) {
+                        spec_fidelity_ok = false;
+                        pass.passport_status = "WITHDRAWN_LOCKED_SPEC_MISMATCH";
+                    } else if (!against_src_path.empty()) {
+                        std::string impl_bytes;
+                        if (!read_entire_file_bytes(against_src_path, impl_bytes) || impl_bytes.empty()) {
+                            spec_fidelity_ok = false;
+                            pass.passport_status = "WITHDRAWN_LOCKED_SPEC_DRIFT";
+                        } else {
+                            const auto chk = Aegis::Cert::SpecReadback::check_locked_spec_bytes(
+                                spec_bytes, impl_bytes, expected_spec_sha
+                            );
+                            if (!chk.ok) {
+                                spec_fidelity_ok = false;
+                                pass.passport_status = "WITHDRAWN_LOCKED_SPEC_DRIFT";
+                            }
+                        }
+                    }
+                }
+            }
             if (!svg_out_path.empty()) {
                 std::ofstream sf(svg_out_path, std::ios::binary);
                 sf << AegisCertAssurancePassport::render_passport_svg(pass);
             }
-            std::cout << "{\"ok\":" << (pass.passport_status == "ACTIVE_VERIFIED" ? "true" : "false")
+            std::cout << "{\"ok\":" << ((pass.passport_status == "ACTIVE_VERIFIED" && spec_fidelity_ok) ? "true" : "false")
                       << ",\"passportStatus\":\"" << pass.passport_status << "\""
                       << ",\"claimIdentity\":\"" << json_escape(pass.claim_identity) << "\""
                       << ",\"sourceSha256\":\"" << pass.source_sha256 << "\""
@@ -992,14 +1043,22 @@ int main(int argc, char** argv) {
                       << ",\"externalOrgCertification\":\"" << pass.external_org_certification << "\""
                       << ",\"ruleSoundness\":\"" << pass.correspondence.rule_soundness_status << "\""
                       << ",\"nativeChecker\":\"" << pass.correspondence.native_cpp20_status << "\""
-                      << ",\"nativeEquivalenceProof\":\"" << pass.correspondence.native_cpp20_equivalence_proof << "\""
-                      << ",\"permissibleCredentials\":[";
+                      << ",\"nativeEquivalenceProof\":\"" << pass.correspondence.native_cpp20_equivalence_proof << "\"";
+            if (!locked_spec_path.empty()) {
+                std::cout << ",\"lockedSpecSha256\":\"" << json_escape(locked_spec_sha) << "\""
+                          << ",\"lockedSpecVerified\":" << (spec_fidelity_ok ? "true" : "false");
+                if (has_spec_readback) {
+                    std::cout << ",\"lockedSpecReadback\":"
+                              << Aegis::Cert::SpecReadback::serialize_spec_readback_json(spec_rb);
+                }
+            }
+            std::cout << ",\"permissibleCredentials\":[";
             for (size_t i = 0; i < pass.permissible_credentials.size(); ++i) {
                 if (i > 0) std::cout << ",";
                 std::cout << "\"" << json_escape(pass.permissible_credentials[i]) << "\"";
             }
             std::cout << "]}\n";
-            return (pass.passport_status == "ACTIVE_VERIFIED") ? 0 : 1;
+            return (pass.passport_status == "ACTIVE_VERIFIED" && spec_fidelity_ok) ? 0 : 1;
         }
 
         if (want_json) {
@@ -1594,6 +1653,56 @@ int main(int argc, char** argv) {
         return rep.ok ? 0 : 1;
     }
 
-    std::cerr << "Usage: aegiscert <verify|verify-raw|verify-lean-audit|dsse-sign|dsse-verify|inspect|assumptions|dependencies|capabilities|version|self-test|passport|pack-demo|blast-radius|verify-json-verdict|verify-release-gate> [options]\n";
+    if (cmd == "spec-readback") {
+        std::string target_file;
+        bool out_json = false;
+        for (int i = 2; i < argc; ++i) {
+            const std::string a = argv[i];
+            if (a == "--json") out_json = true;
+            else if ((a == "--file" || a == "--spec") && i + 1 < argc) target_file = argv[++i];
+            else if (!a.empty() && a[0] != '-' && target_file.empty()) target_file = a;
+        }
+        if (target_file.empty()) {
+            std::cerr << "Usage: aegiscert spec-readback <file.aeg> [--json]\n";
+            return 2;
+        }
+        std::string src_bytes;
+        if (!read_entire_file_bytes(target_file, src_bytes)) {
+            std::cout << "{\"ok\":false,\"mode\":\"LOCKED_SPEC_READBACK_V1\",\"verdict\":-9731,\"detail\":\"Cannot read spec file\",\"networkRequired\":false}\n";
+            return 1;
+        }
+        const auto rep = Aegis::Cert::SpecReadback::generate_spec_readback_bytes(src_bytes);
+        if (out_json) {
+            std::cout << Aegis::Cert::SpecReadback::serialize_spec_readback_json(rep) << "\n";
+        } else {
+            std::cout << rep.plain_english_summary;
+        }
+        return rep.ok ? 0 : 1;
+    }
+
+    if (cmd == "check-locked-spec") {
+        std::string spec_path, impl_path, expected_sha;
+        for (int i = 2; i < argc; ++i) {
+            const std::string a = argv[i];
+            if (a == "--spec" && i + 1 < argc) spec_path = argv[++i];
+            else if (a == "--impl" && i + 1 < argc) impl_path = argv[++i];
+            else if (a == "--expected-spec-sha256" && i + 1 < argc) expected_sha = argv[++i];
+            else if (a == "--json") {}
+        }
+        if (spec_path.empty() || impl_path.empty()) {
+            std::cerr << "Usage: aegiscert check-locked-spec --spec <locked.aeg.spec> --impl <impl.aeg> [--expected-spec-sha256 <hex64>] [--json]\n";
+            return 2;
+        }
+        std::string spec_bytes, impl_bytes;
+        if (!read_entire_file_bytes(spec_path, spec_bytes) || !read_entire_file_bytes(impl_path, impl_bytes)) {
+            std::cout << "{\"ok\":false,\"mode\":\"LOCKED_SPEC_READBACK_V1\",\"verdict\":-9731,\"detail\":\"Cannot read --spec or --impl file\",\"networkRequired\":false}\n";
+            return 1;
+        }
+        const auto rep = Aegis::Cert::SpecReadback::check_locked_spec_bytes(spec_bytes, impl_bytes, expected_sha);
+        std::cout << Aegis::Cert::SpecReadback::serialize_locked_spec_json(rep) << "\n";
+        return rep.ok ? 0 : 1;
+    }
+
+    std::cerr << "Usage: aegiscert <verify|verify-raw|verify-lean-audit|spec-readback|check-locked-spec|dsse-sign|dsse-verify|inspect|assumptions|dependencies|capabilities|version|self-test|passport|pack-demo|blast-radius|verify-json-verdict|verify-release-gate> [options]\n";
     return 2;
 }

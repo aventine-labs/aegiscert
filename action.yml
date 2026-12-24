@@ -6,7 +6,7 @@ branding:
 
 inputs:
   mode:
-    description: 'Verification mode: acert | lrat | vipr | mm | dsse | lean-audit | self-test'
+    description: 'Verification mode: acert | lrat | vipr | mm | dsse | lean-audit | spec-readback | check-locked-spec | self-test'
     required: false
     default: 'acert'
   file:
@@ -41,6 +41,14 @@ inputs:
     description: 'Set true to fail closed on sorry/admit in statement-file (for mode: lean-audit)'
     required: false
     default: 'false'
+  spec:
+    description: 'Locked .aeg.spec path (for mode: check-locked-spec)'
+    required: false
+    default: ''
+  impl:
+    description: 'Implementation .aeg path (for mode: check-locked-spec)'
+    required: false
+    default: ''
 
 outputs:
   result-json:
@@ -67,6 +75,8 @@ runs:
         AC_DSSE: ${{ inputs.dsse }}
         AC_PUBKEY: ${{ inputs.pubkey }}
         AC_FORBID_SORRY: ${{ inputs.forbid-sorry }}
+        AC_SPEC: ${{ inputs.spec }}
+        AC_IMPL: ${{ inputs.impl }}
       run: |
         BIN="${GITHUB_ACTION_PATH}/bin/aegiscert"
         case "${AC_MODE}" in
@@ -95,6 +105,14 @@ runs:
             if [ -n "${AC_DSSE}" ]; then ARGS+=(--dsse "${AC_DSSE}"); fi
             if [ -n "${AC_PUBKEY}" ]; then ARGS+=(--pubkey "${AC_PUBKEY}"); fi
             if [ "${AC_FORBID_SORRY}" = "true" ]; then ARGS+=(--forbid-sorry); fi
+            OUT="$("${BIN}" "${ARGS[@]}")"
+            ;;
+          spec-readback)
+            OUT="$("${BIN}" spec-readback "${AC_FILE}" --json)"
+            ;;
+          check-locked-spec)
+            ARGS=(check-locked-spec --spec "${AC_SPEC}" --impl "${AC_IMPL}" --json)
+            if [ -n "${AC_SHA}" ]; then ARGS+=(--expected-spec-sha256 "${AC_SHA}"); fi
             OUT="$("${BIN}" "${ARGS[@]}")"
             ;;
           *)

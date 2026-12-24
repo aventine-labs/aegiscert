@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.2.0 (2026-12-24)
+- Added standalone pure-memory `include/aegiscert_spec_readback.hpp` implementing `aegiscert spec-readback` (deterministic AST-to-plain-English contract readback + axiom/assumption ledger) and `aegiscert check-locked-spec` (locked `.aeg.spec` SHA-256 pinning, signature & `@secret` taint parity, exact clause fidelity, and vacuity/tautology rejection).
+- Extended `aegiscert passport` with `--spec <locked.aeg.spec>` and `--expected-spec-sha256 <hex64>` to embed plain-English spec readback and fail closed (`WITHDRAWN_LOCKED_SPEC_DRIFT`) on contract drift.
+- Added `spec-readback` and `check-locked-spec` modes to `action.yml`, updated `--help` with full CLI parity, and wired 6-mutant `ASan+UBSan` oracle `test/aegiscert_spec_fidelity_al_cap_0206_arch30_oracle.cpp`.
+
 ## [1.1.0] - 2026-12-24
 
 ### Added

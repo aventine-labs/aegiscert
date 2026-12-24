@@ -33,6 +33,11 @@ make build
 
 # Sign & verify in-toto DSSE v1.0 Ed25519 envelopes
 ./bin/aegiscert dsse-verify --envelope proof.dsse.json --pubkey key.pub --json
+
+# Check locked .aeg.spec fidelity & emit deterministic plain-English contract readback
+./bin/aegiscert check-locked-spec --spec locked.aeg.spec --impl impl.aeg --expected-spec-sha256 <64-hex-sha256> --json
+./bin/aegiscert spec-readback impl.aeg --json
+./bin/aegiscert passport proof.acert --against-source impl.aeg --spec locked.aeg.spec --svg passport.svg
 ```
 
 ---
@@ -51,6 +56,7 @@ Modern SAT solvers, SMT solvers, and AI-assisted theorem provers span hundreds o
 | **`include/aegiscert_packed_poly_nmod_tcb.hpp`** | **`211` LOC (`< 250`)**, zero I/O | Guard-bit 16-bit lane monomial packing & precomputed modular polynomial homomorphisms |
 | **`rocq/AegisCertSoundness.v`** | **`21/21` Closed Theorems**, **`* Axioms: <none>`** via `rocq check -o` | Constructive soundness proofs for RUP/LRAT, Tseitin, Farkas, Chvatal-Gomory floor cuts, McCarthy arrays, Metamath `$d`, PolyRing, FSST/ALP/VSR, Merkle redaction, and x86_64 forward simulation |
 | **`include/aegiscert_lean_audit.hpp`** | Outside core TCB, fail-closed RFC 4180 CSV + SHA-256 + DSSE | Lean 4 `axioms.csv` allowlist (`propext`, `Classical.choice`, `Quot.sound`), `sorryAx`/`Lean.ofReduceBool` rejection, locked `Statements.lean` SHA-256 & DSSE artifact binding |
+| **`include/aegiscert_spec_readback.hpp`** | Pure-memory zero-I/O, zero-solver | Locked `.aeg.spec` SHA-256 + `@secret`/clause fidelity verification (`check-locked-spec`), deterministic plain-English spec readback (`spec-readback`), and Assurance Passport `--spec` embedding |
 | **`src/cakeml/cake_vipr.cml`** | Independent CakeML reference kernel | Cross-language VIPR rational/Chvatal-Gomory certificate verification |
 
 ---
@@ -70,7 +76,7 @@ Gate pull requests on verifiable formal proofs, in-toto DSSE attestations, or Le
 
 ```yaml
 - name: Verify Lean 4 Axioms & Locked Specification
-  uses: aventine-labs/aegiscert@v1.1.0
+  uses: aventine-labs/aegiscert@v1.2.0
   with:
     mode: lean-audit
     file: pinnacles/axioms.csv

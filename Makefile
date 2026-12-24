@@ -56,7 +56,7 @@ verify-rocq: verify-tcb
 	grep -Fq 'Modules were successfully checked' "$$tmp_chk"; \
 	echo "[ROCQ GATE PASS] 21/21 closed theorems verified by rocq check -o (* Axioms: <none>)."
 
-bin/aegiscert: src/native/aegiscert_cli.cpp include/aegiscert_core_tcb.hpp include/aegiscert_metamath_tcb.hpp include/aegiscert_packed_poly_nmod_tcb.hpp include/aegiscert_kernel.hpp include/aegiscert_raw_and_dsse.hpp include/aegiscert_lean_audit.hpp
+bin/aegiscert: src/native/aegiscert_cli.cpp include/aegiscert_core_tcb.hpp include/aegiscert_metamath_tcb.hpp include/aegiscert_packed_poly_nmod_tcb.hpp include/aegiscert_kernel.hpp include/aegiscert_raw_and_dsse.hpp include/aegiscert_lean_audit.hpp include/aegiscert_spec_readback.hpp
 	@mkdir -p bin
 	$(CXX) $(OPTFLAGS) $(CXXFLAGS) src/native/aegiscert_cli.cpp $(REL_LDFLAGS) -o $@
 	$(STRIP_CMD) $@
@@ -69,16 +69,19 @@ lint:
 	$(CXX) -fsyntax-only $(CXXFLAGS) test/aegiscert_public_oss_oracle.cpp
 	$(CXX) -fsyntax-only -std=c++20 -Wall -Wextra -Werror test/aegiscert_raw_and_dsse_arch30_oracle.cpp
 	$(CXX) -fsyntax-only -std=c++20 -Wall -Wextra -Werror test/aegiscert_lean_audit_arch30_oracle.cpp
+	$(CXX) -fsyntax-only -std=c++20 -Wall -Wextra -Werror $(OPENSSL3_CFLAGS) test/aegiscert_spec_fidelity_al_cap_0206_arch30_oracle.cpp
 
 test: build
 	$(CXX) $(ASANFLAGS) $(CXXFLAGS) test/aegiscert_public_oss_oracle.cpp $(LDFLAGS) -o bin/aegiscert-public-oracle-asan
 	$(CXX) $(OPTFLAGS) $(CXXFLAGS) test/aegiscert_public_oss_oracle.cpp $(LDFLAGS) -o bin/aegiscert-public-oracle-o3
 	$(CXX) $(ASANFLAGS) -std=c++20 -Wall -Wextra -Werror test/aegiscert_raw_and_dsse_arch30_oracle.cpp -o bin/aegiscert-raw-dsse-oracle-asan
 	$(CXX) $(ASANFLAGS) -std=c++20 -Wall -Wextra -Werror test/aegiscert_lean_audit_arch30_oracle.cpp -o bin/aegiscert-lean-audit-oracle-asan
+	$(CXX) $(ASANFLAGS) $(CXXFLAGS) test/aegiscert_spec_fidelity_al_cap_0206_arch30_oracle.cpp $(LDFLAGS) -o bin/aegiscert-spec-fid-oracle-asan
 	./bin/aegiscert-public-oracle-asan ./bin/aegiscert
 	./bin/aegiscert-public-oracle-o3 ./bin/aegiscert
 	./bin/aegiscert-raw-dsse-oracle-asan ./bin/aegiscert
 	./bin/aegiscert-lean-audit-oracle-asan ./bin/aegiscert
+	./bin/aegiscert-spec-fid-oracle-asan ./bin/aegiscert
 
 clean:
 	rm -rf bin/ obj/ dist/ rocq/*.vo rocq/*.vok rocq/*.vos rocq/*.glob rocq/.*.aux
