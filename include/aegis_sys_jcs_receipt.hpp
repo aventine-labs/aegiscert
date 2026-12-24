@@ -279,6 +279,8 @@ inline std::string format_jcs_double(double dv) {
 
 } // namespace detail_jcs
 
+struct JsonMember;
+
 struct JsonValue {
     enum class Type : uint8_t { Null, Bool, Int, Double, Str, Arr, Obj };
 
@@ -288,176 +290,211 @@ struct JsonValue {
     double doubleVal = 0.0;
     std::string strVal;
     std::vector<JsonValue> arrVal;
-    std::vector<std::pair<std::string, JsonValue>> objVal;
+    std::vector<JsonMember> objVal;
 
-    static JsonValue make_null() { return JsonValue{}; }
-    static JsonValue make_bool(bool b) { JsonValue v; v.type = Type::Bool; v.boolVal = b; return v; }
-    static JsonValue make_int(int64_t i) { JsonValue v; v.type = Type::Int; v.intVal = i; return v; }
-    static JsonValue make_double(double d) {
-        if (d == 0.0) return make_int(0);
-        if (std::isfinite(d) && std::floor(d) == d &&
-            d >= -9007199254740991.0 && d <= 9007199254740991.0) {
-            return make_int(static_cast<int64_t>(d));
-        }
-        JsonValue v;
-        v.type = Type::Double;
-        v.doubleVal = d;
-        return v;
-    }
-    static JsonValue make_str(std::string s) { JsonValue v; v.type = Type::Str; v.strVal = std::move(s); return v; }
-    static JsonValue make_arr() { JsonValue v; v.type = Type::Arr; return v; }
-    static JsonValue make_obj() { JsonValue v; v.type = Type::Obj; return v; }
+    JsonValue();
+    JsonValue(const JsonValue&);
+    JsonValue(JsonValue&&) noexcept;
+    JsonValue& operator=(const JsonValue&);
+    JsonValue& operator=(JsonValue&&) noexcept;
+    ~JsonValue();
 
-    void set_key(std::string key, JsonValue val) {
-        if (type != Type::Obj) {
-            type = Type::Obj;
-            objVal.clear();
-        }
-        for (auto& kv : objVal) {
-            if (kv.first == key) {
-                kv.second = std::move(val);
-                return;
-            }
-        }
-        objVal.emplace_back(std::move(key), std::move(val));
-    }
+    static JsonValue make_null();
+    static JsonValue make_bool(bool b);
+    static JsonValue make_int(int64_t i);
+    static JsonValue make_double(double d);
+    static JsonValue make_str(std::string s);
+    static JsonValue make_arr();
+    static JsonValue make_obj();
 
-    const JsonValue* find(std::string_view key) const noexcept {
-        if (type != Type::Obj) return nullptr;
-        for (const auto& kv : objVal) {
-            if (kv.first == key) return &kv.second;
-        }
-        return nullptr;
-    }
-
-    std::string get_str(std::string_view key, std::string fallback = "") const {
-        const JsonValue* p = find(key);
-        return (p != nullptr && p->type == Type::Str) ? p->strVal : fallback;
-    }
-
-    void serialize_jcs_into(std::string& out, bool excludeRootReceiptSealKeys = false, bool isRoot = true) const {
-        switch (type) {
-            case Type::Null:
-                out += "null";
-                break;
-            case Type::Bool:
-                out += (boolVal ? "true" : "false");
-                break;
-            case Type::Int:
-                out += std::to_string(intVal);
-                break;
-            case Type::Double:
-                out += detail_jcs::format_jcs_double(doubleVal);
-                break;
-            case Type::Str:
-                out.push_back('"');
-                out += aegis::json::escape(strVal);
-                out.push_back('"');
-                break;
-            case Type::Arr:
-                out.push_back('[');
-                for (size_t i = 0; i < arrVal.size(); ++i) {
-                    if (i > 0) out.push_back(',');
-                    arrVal[i].serialize_jcs_into(out, false, false);
-                }
-                out.push_back(']');
-                break;
-            case Type::Obj: {
-                std::vector<size_t> indices;
-                indices.reserve(objVal.size());
-                for (size_t i = 0; i < objVal.size(); ++i) {
-                    if (isRoot && excludeRootReceiptSealKeys && is_receipt_seal_root_key(objVal[i].first)) {
-                        continue;
-                    }
-                    indices.push_back(i);
-                }
-                std::sort(indices.begin(), indices.end(), [&](size_t ia, size_t ib) {
-                    return detail_jcs::jcs_utf16_key_less(objVal[ia].first, objVal[ib].first);
-                });
-                out.push_back('{');
-                for (size_t k = 0; k < indices.size(); ++k) {
-                    if (k > 0) out.push_back(',');
-                    const auto& kv = objVal[indices[k]];
-                    out.push_back('"');
-                    out += aegis::json::escape(kv.first);
-                    out += "\":";
-                    kv.second.serialize_jcs_into(out, false, false);
-                }
-                out.push_back('}');
-                break;
-            }
-        }
-    }
-
-    std::string serialize_jcs(bool excludeRootReceiptSealKeys = false) const {
-        std::string out;
-        out.reserve(256);
-        serialize_jcs_into(out, excludeRootReceiptSealKeys, true);
-        return out;
-    }
-
-    void serialize_pretty_into(std::string& out, int indent = 0) const {
-        const std::string pad(static_cast<size_t>(indent), ' ');
-        const std::string innerPad(static_cast<size_t>(indent + 2), ' ');
-        switch (type) {
-            case Type::Null:
-                out += "null";
-                break;
-            case Type::Bool:
-                out += (boolVal ? "true" : "false");
-                break;
-            case Type::Int:
-                out += std::to_string(intVal);
-                break;
-            case Type::Double:
-                out += detail_jcs::format_jcs_double(doubleVal);
-                break;
-            case Type::Str:
-                out.push_back('"');
-                out += aegis::json::escape(strVal);
-                out.push_back('"');
-                break;
-            case Type::Arr:
-                if (arrVal.empty()) {
-                    out += "[]";
-                } else {
-                    out += "[\n";
-                    for (size_t i = 0; i < arrVal.size(); ++i) {
-                        out += innerPad;
-                        arrVal[i].serialize_pretty_into(out, indent + 2);
-                        if (i + 1 < arrVal.size()) out.push_back(',');
-                        out.push_back('\n');
-                    }
-                    out += pad + "]";
-                }
-                break;
-            case Type::Obj:
-                if (objVal.empty()) {
-                    out += "{}";
-                } else {
-                    out += "{\n";
-                    for (size_t i = 0; i < objVal.size(); ++i) {
-                        out += innerPad;
-                        out.push_back('"');
-                        out += aegis::json::escape(objVal[i].first);
-                        out += "\": ";
-                        objVal[i].second.serialize_pretty_into(out, indent + 2);
-                        if (i + 1 < objVal.size()) out.push_back(',');
-                        out.push_back('\n');
-                    }
-                    out += pad + "}";
-                }
-                break;
-        }
-    }
-
-    std::string serialize_pretty() const {
-        std::string out;
-        out.reserve(512);
-        serialize_pretty_into(out, 0);
-        return out;
-    }
+    void set_key(std::string key, JsonValue val);
+    const JsonValue* find(std::string_view key) const noexcept;
+    std::string get_str(std::string_view key, std::string fallback = "") const;
+    void serialize_jcs_into(std::string& out, bool excludeRootReceiptSealKeys = false, bool isRoot = true) const;
+    std::string serialize_jcs(bool excludeRootReceiptSealKeys = false) const;
+    void serialize_pretty_into(std::string& out, int indent = 0) const;
+    std::string serialize_pretty() const;
 };
+
+struct JsonMember {
+    std::string first;
+    JsonValue second;
+};
+
+inline JsonValue::JsonValue() = default;
+inline JsonValue::JsonValue(const JsonValue&) = default;
+inline JsonValue::JsonValue(JsonValue&&) noexcept = default;
+inline JsonValue& JsonValue::operator=(const JsonValue&) = default;
+inline JsonValue& JsonValue::operator=(JsonValue&&) noexcept = default;
+inline JsonValue::~JsonValue() = default;
+
+inline JsonValue JsonValue::make_null() { return JsonValue{}; }
+inline JsonValue JsonValue::make_bool(bool b) { JsonValue v; v.type = Type::Bool; v.boolVal = b; return v; }
+inline JsonValue JsonValue::make_int(int64_t i) { JsonValue v; v.type = Type::Int; v.intVal = i; return v; }
+inline JsonValue JsonValue::make_double(double d) {
+    if (d == 0.0) return make_int(0);
+    if (std::isfinite(d) && std::floor(d) == d &&
+        d >= -9007199254740991.0 && d <= 9007199254740991.0) {
+        return make_int(static_cast<int64_t>(d));
+    }
+    JsonValue v;
+    v.type = Type::Double;
+    v.doubleVal = d;
+    return v;
+}
+inline JsonValue JsonValue::make_str(std::string s) { JsonValue v; v.type = Type::Str; v.strVal = std::move(s); return v; }
+inline JsonValue JsonValue::make_arr() { JsonValue v; v.type = Type::Arr; return v; }
+inline JsonValue JsonValue::make_obj() { JsonValue v; v.type = Type::Obj; return v; }
+
+inline void JsonValue::set_key(std::string key, JsonValue val) {
+    if (type != Type::Obj) {
+        type = Type::Obj;
+        objVal.clear();
+    }
+    for (auto& kv : objVal) {
+        if (kv.first == key) {
+            kv.second = std::move(val);
+            return;
+        }
+    }
+    objVal.push_back(JsonMember{std::move(key), std::move(val)});
+}
+
+inline const JsonValue* JsonValue::find(std::string_view key) const noexcept {
+    if (type != Type::Obj) return nullptr;
+    for (const auto& kv : objVal) {
+        if (kv.first == key) return &kv.second;
+    }
+    return nullptr;
+}
+
+inline std::string JsonValue::get_str(std::string_view key, std::string fallback) const {
+    const JsonValue* p = find(key);
+    return (p != nullptr && p->type == Type::Str) ? p->strVal : fallback;
+}
+
+inline void JsonValue::serialize_jcs_into(std::string& out, bool excludeRootReceiptSealKeys, bool isRoot) const {
+    switch (type) {
+        case Type::Null:
+            out += "null";
+            break;
+        case Type::Bool:
+            out += (boolVal ? "true" : "false");
+            break;
+        case Type::Int:
+            out += std::to_string(intVal);
+            break;
+        case Type::Double:
+            out += detail_jcs::format_jcs_double(doubleVal);
+            break;
+        case Type::Str:
+            out.push_back('"');
+            out += aegis::json::escape(strVal);
+            out.push_back('"');
+            break;
+        case Type::Arr:
+            out.push_back('[');
+            for (size_t i = 0; i < arrVal.size(); ++i) {
+                if (i > 0) out.push_back(',');
+                arrVal[i].serialize_jcs_into(out, false, false);
+            }
+            out.push_back(']');
+            break;
+        case Type::Obj: {
+            std::vector<size_t> indices;
+            indices.reserve(objVal.size());
+            for (size_t i = 0; i < objVal.size(); ++i) {
+                if (isRoot && excludeRootReceiptSealKeys && is_receipt_seal_root_key(objVal[i].first)) {
+                    continue;
+                }
+                indices.push_back(i);
+            }
+            std::sort(indices.begin(), indices.end(), [&](size_t ia, size_t ib) {
+                return detail_jcs::jcs_utf16_key_less(objVal[ia].first, objVal[ib].first);
+            });
+            out.push_back('{');
+            for (size_t k = 0; k < indices.size(); ++k) {
+                if (k > 0) out.push_back(',');
+                const auto& kv = objVal[indices[k]];
+                out.push_back('"');
+                out += aegis::json::escape(kv.first);
+                out += "\":";
+                kv.second.serialize_jcs_into(out, false, false);
+            }
+            out.push_back('}');
+            break;
+        }
+    }
+}
+
+inline std::string JsonValue::serialize_jcs(bool excludeRootReceiptSealKeys) const {
+    std::string out;
+    out.reserve(256);
+    serialize_jcs_into(out, excludeRootReceiptSealKeys, true);
+    return out;
+}
+
+inline void JsonValue::serialize_pretty_into(std::string& out, int indent) const {
+    const std::string pad(static_cast<size_t>(indent), ' ');
+    const std::string innerPad(static_cast<size_t>(indent + 2), ' ');
+    switch (type) {
+        case Type::Null:
+            out += "null";
+            break;
+        case Type::Bool:
+            out += (boolVal ? "true" : "false");
+            break;
+        case Type::Int:
+            out += std::to_string(intVal);
+            break;
+        case Type::Double:
+            out += detail_jcs::format_jcs_double(doubleVal);
+            break;
+        case Type::Str:
+            out.push_back('"');
+            out += aegis::json::escape(strVal);
+            out.push_back('"');
+            break;
+        case Type::Arr:
+            if (arrVal.empty()) {
+                out += "[]";
+            } else {
+                out += "[\n";
+                for (size_t i = 0; i < arrVal.size(); ++i) {
+                    out += innerPad;
+                    arrVal[i].serialize_pretty_into(out, indent + 2);
+                    if (i + 1 < arrVal.size()) out.push_back(',');
+                    out.push_back('\n');
+                }
+                out += pad + "]";
+            }
+            break;
+        case Type::Obj:
+            if (objVal.empty()) {
+                out += "{}";
+            } else {
+                out += "{\n";
+                for (size_t i = 0; i < objVal.size(); ++i) {
+                    out += innerPad;
+                    out.push_back('"');
+                    out += aegis::json::escape(objVal[i].first);
+                    out += "\": ";
+                    objVal[i].second.serialize_pretty_into(out, indent + 2);
+                    if (i + 1 < objVal.size()) out.push_back(',');
+                    out.push_back('\n');
+                }
+                out += pad + "}";
+            }
+            break;
+    }
+}
+
+inline std::string JsonValue::serialize_pretty() const {
+    std::string out;
+    out.reserve(512);
+    serialize_pretty_into(out, 0);
+    return out;
+}
 
 namespace detail_jcs {
 

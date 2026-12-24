@@ -19,12 +19,14 @@
 //   aegiscert verify-release-gate --repo-root <dir> --base-sha <sha40> --candidate-sha <sha40> --manifest <file> --authorized-pubkey <hex64> --expected-checker <id> [--json]
 //   aegiscert verify-raw (--cnf <file.cnf> --lrat <file.lrat> | --vipr <file.vipr> | --mm <file.mm> [--theorem <label>]) [--json]
 //   aegiscert dsse-sign --payload <file> --payload-type <mime> (--seed-hex <hex64> | --demo-seed) [--keyid <id>] --out <out.dsse.json> [--json]
-//   aegiscert dsse-verify <file.dsse.json> --pubkey <hex64> [--expected-payload-type <mime>] [--against-payload <file>] [--json]
+//   aegiscert dsse-verify [<file.dsse.json> | --envelope <file.dsse.json>] --pubkey <hex64|file> [--expected-payload-type <mime>] [--against-payload <file>] [--json]
+//   aegiscert verify-lean-audit --axioms-csv <file.csv> [--statement-file <Statements.lean> --expected-sha256 <hex64>] [--dsse <env.dsse.json> --pubkey <hex64|file>] [--allow-axiom <name>...] [--zero-axioms] [--forbid-sorry] [--json]
 // Strict Rule 6: Zero em-dashes and zero en-dashes.
 // ==============================================================================
 
 #include "../../include/aegiscert_kernel.hpp"
 #include "../../include/aegiscert_raw_and_dsse.hpp"
+#include "../../include/aegiscert_lean_audit.hpp"
 #include "aegis_sys_jcs_receipt.hpp"
 #include <algorithm>
 #include <cctype>
@@ -557,6 +559,7 @@ int main(int argc, char** argv) {
             std::cout << "{\"ok\":true,\"product\":\"AL-PROD-0025\""
                       << ",\"supportedProofCalculi\":[\"TSEITIN_LRAT_RUP_V1\",\"FARKAS_CG_BIGNUM_V1\",\"POLY_RING_Z_MOD2W_V1\",\"POLY_RING_PRIME_MOD_V1\",\"METAMATH_MM_V1\",\"SYNTACTIC_FALSE_V1\"]"
                       << ",\"supportedWitnessChecks\":[\"BOOL_AST_WITNESS\",\"LINEAR_RATIONAL_WITNESS\",\"QF_BV_CIRCUIT_WITNESS\",\"QF_ABV_MCCARTHY_WITNESS\",\"PRIME_MOD_HOMOMORPHISM_WITNESS\"]"
+                      << ",\"supportedAuditModules\":[\"IN_TOTO_DSSE_V1_ED25519\",\"LEAN4_AXIOM_AND_SPEC_AUDIT_V1\"]"
                       << ",\"orthogonalSignatureValidation\":true"
                       << ",\"offlineAirGapped\":true"
                       << ",\"ruleSoundness\":\"" << corr.rule_soundness_status << "\""
@@ -1484,17 +1487,30 @@ int main(int argc, char** argv) {
     }
 
     if (cmd == "dsse-verify" && argc >= 3) {
-        const std::string dsse_path = argv[2];
-        std::string pubkey_hex, exp_type, against_payload;
-        for (int i = 3; i < argc; ++i) {
+        std::string dsse_path;
+        std::string pubkey_arg, exp_type, against_payload;
+        int start_idx = 2;
+        if (argv[2][0] != '-') {
+            dsse_path = argv[2];
+            start_idx = 3;
+        }
+        for (int i = start_idx; i < argc; ++i) {
             const std::string a = argv[i];
-            if (a == "--pubkey" && i + 1 < argc) pubkey_hex = argv[++i];
+            if (a == "--envelope" && i + 1 < argc) dsse_path = argv[++i];
+            else if (a == "--pubkey" && i + 1 < argc) pubkey_arg = argv[++i];
             else if (a == "--expected-payload-type" && i + 1 < argc) exp_type = argv[++i];
             else if (a == "--against-payload" && i + 1 < argc) against_payload = argv[++i];
         }
-        if (pubkey_hex.empty()) {
-            std::cerr << "Usage: aegiscert dsse-verify <file.dsse.json> --pubkey <hex64> [--expected-payload-type <mime>] [--against-payload <file>]\n";
+        if (dsse_path.empty() || pubkey_arg.empty()) {
+            std::cerr << "Usage: aegiscert dsse-verify [<file.dsse.json> | --envelope <file.dsse.json>] --pubkey <hex64|file> [--expected-payload-type <mime>] [--against-payload <file>]\n";
             return 2;
+        }
+        std::string pubkey_hex = pubkey_arg;
+        if (pubkey_hex.size() != 64u) {
+            std::string key_file_txt;
+            if (read_entire_file_bytes(pubkey_arg, key_file_txt)) {
+                pubkey_hex = trim_ascii_ws(key_file_txt);
+            }
         }
         std::string env_txt;
         if (!read_entire_file_bytes(dsse_path, env_txt)) {
@@ -1522,6 +1538,62 @@ int main(int argc, char** argv) {
         return rep.ok ? 0 : 1;
     }
 
-    std::cerr << "Usage: aegiscert <verify|verify-raw|dsse-sign|dsse-verify|inspect|assumptions|dependencies|capabilities|version|self-test|passport|pack-demo|blast-radius|verify-json-verdict|verify-release-gate> [options]\n";
+    if (cmd == "verify-lean-audit") {
+        std::string axioms_csv_path, statement_path, dsse_path, pubkey_arg;
+        Aegis::Cert::LeanAudit::LeanAuditOptions opts{};
+        for (int i = 2; i < argc; ++i) {
+            const std::string a = argv[i];
+            if (a == "--axioms-csv" && i + 1 < argc) axioms_csv_path = argv[++i];
+            else if (a == "--statement-file" && i + 1 < argc) statement_path = argv[++i];
+            else if (a == "--expected-sha256" && i + 1 < argc) opts.expected_statement_sha256 = argv[++i];
+            else if (a == "--dsse" && i + 1 < argc) dsse_path = argv[++i];
+            else if (a == "--pubkey" && i + 1 < argc) pubkey_arg = argv[++i];
+            else if (a == "--expected-payload-type" && i + 1 < argc) opts.dsse_expected_payload_type = argv[++i];
+            else if (a == "--allow-axiom" && i + 1 < argc) opts.extra_allowed_axioms.insert(argv[++i]);
+            else if (a == "--zero-axioms") opts.use_default_standard_axioms = false;
+            else if (a == "--forbid-sorry") opts.forbid_sorry_in_statement = true;
+            else if (a == "--json") { /* JSON is canonical output */ }
+        }
+        if (axioms_csv_path.empty()) {
+            std::cerr << "Usage: aegiscert verify-lean-audit --axioms-csv <file.csv> [--statement-file <Statements.lean> --expected-sha256 <hex64>] [--dsse <env.dsse.json> --pubkey <hex64|file>] [--allow-axiom <name>...] [--zero-axioms] [--forbid-sorry] [--json]\n";
+            return 2;
+        }
+        std::string csv_bytes;
+        if (!read_entire_file_bytes(axioms_csv_path, csv_bytes)) {
+            std::cout << "{\"ok\":false,\"mode\":\"LEAN4_AXIOM_AND_SPEC_AUDIT_V1\",\"verdict\":-9731,\"detail\":\"Cannot read --axioms-csv file\",\"networkRequired\":false}\n";
+            return 1;
+        }
+        std::string stmt_bytes;
+        const std::string* stmt_ptr = nullptr;
+        if (!statement_path.empty()) {
+            if (!read_entire_file_bytes(statement_path, stmt_bytes)) {
+                std::cout << "{\"ok\":false,\"mode\":\"LEAN4_AXIOM_AND_SPEC_AUDIT_V1\",\"verdict\":-9731,\"detail\":\"Cannot read --statement-file\",\"networkRequired\":false}\n";
+                return 1;
+            }
+            stmt_ptr = &stmt_bytes;
+        }
+        std::string dsse_bytes;
+        const std::string* dsse_ptr = nullptr;
+        if (!dsse_path.empty()) {
+            if (!read_entire_file_bytes(dsse_path, dsse_bytes)) {
+                std::cout << "{\"ok\":false,\"mode\":\"LEAN4_AXIOM_AND_SPEC_AUDIT_V1\",\"verdict\":-9731,\"detail\":\"Cannot read --dsse file\",\"networkRequired\":false}\n";
+                return 1;
+            }
+            dsse_ptr = &dsse_bytes;
+            opts.require_dsse_binding = true;
+            opts.dsse_pubkey_hex = pubkey_arg;
+            if (opts.dsse_pubkey_hex.size() != 64u && !pubkey_arg.empty()) {
+                std::string key_file_txt;
+                if (read_entire_file_bytes(pubkey_arg, key_file_txt)) {
+                    opts.dsse_pubkey_hex = trim_ascii_ws(key_file_txt);
+                }
+            }
+        }
+        const auto rep = Aegis::Cert::LeanAudit::verify_lean_audit(csv_bytes, stmt_ptr, dsse_ptr, opts);
+        std::cout << Aegis::Cert::LeanAudit::serialize_lean_audit_json(rep) << "\n";
+        return rep.ok ? 0 : 1;
+    }
+
+    std::cerr << "Usage: aegiscert <verify|verify-raw|verify-lean-audit|dsse-sign|dsse-verify|inspect|assumptions|dependencies|capabilities|version|self-test|passport|pack-demo|blast-radius|verify-json-verdict|verify-release-gate> [options]\n";
     return 2;
 }

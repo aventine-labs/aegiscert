@@ -1,16 +1,16 @@
 name: 'AegisCert Proof-Carrying PR Verifier'
-description: 'Verify offline .acert, DIMACS+LRAT, VIPR 1.0 MILP, Metamath .mm, or in-toto DSSE v1.0 proofs in CI'
+description: 'Verify offline .acert, DIMACS+LRAT, VIPR 1.0 MILP, Metamath .mm, in-toto DSSE v1.0, or Lean 4 axiom & locked-spec audits in CI'
 branding:
   icon: 'check-circle'
   color: 'green'
 
 inputs:
   mode:
-    description: 'Verification mode: acert | lrat | vipr | mm | dsse | self-test'
+    description: 'Verification mode: acert | lrat | vipr | mm | dsse | lean-audit | self-test'
     required: false
     default: 'acert'
   file:
-    description: 'Primary proof file (.acert, .vipr, .mm, or .dsse.json)'
+    description: 'Primary proof or audit file (.acert, .vipr, .mm, .dsse.json, or axioms.csv)'
     required: false
     default: ''
   cnf:
@@ -21,10 +21,26 @@ inputs:
     description: 'ASCII LRAT proof file (for mode: lrat)'
     required: false
     default: ''
-  pubkey:
-    description: 'Optional Ed25519 public key file (for mode: dsse or signed acert)'
+  statement-file:
+    description: 'Optional locked Statements.lean file (for mode: lean-audit)'
     required: false
     default: ''
+  expected-sha256:
+    description: 'Optional expected 64-hex SHA-256 of statement-file (for mode: lean-audit)'
+    required: false
+    default: ''
+  dsse:
+    description: 'Optional bound DSSE v1.0 envelope file (for mode: lean-audit)'
+    required: false
+    default: ''
+  pubkey:
+    description: 'Optional Ed25519 public key (64-hex or file path, for mode: dsse or lean-audit)'
+    required: false
+    default: ''
+  forbid-sorry:
+    description: 'Set true to fail closed on sorry/admit in statement-file (for mode: lean-audit)'
+    required: false
+    default: 'false'
 
 outputs:
   result-json:
@@ -46,7 +62,11 @@ runs:
         AC_FILE: ${{ inputs.file }}
         AC_CNF: ${{ inputs.cnf }}
         AC_LRAT: ${{ inputs.lrat }}
+        AC_STMT: ${{ inputs.statement-file }}
+        AC_SHA: ${{ inputs.expected-sha256 }}
+        AC_DSSE: ${{ inputs.dsse }}
         AC_PUBKEY: ${{ inputs.pubkey }}
+        AC_FORBID_SORRY: ${{ inputs.forbid-sorry }}
       run: |
         BIN="${GITHUB_ACTION_PATH}/bin/aegiscert"
         case "${AC_MODE}" in
@@ -67,6 +87,15 @@ runs:
             ;;
           dsse)
             OUT="$("${BIN}" dsse-verify --envelope "${AC_FILE}" --pubkey "${AC_PUBKEY}" --json)"
+            ;;
+          lean-audit)
+            ARGS=(verify-lean-audit --axioms-csv "${AC_FILE}" --json)
+            if [ -n "${AC_STMT}" ]; then ARGS+=(--statement-file "${AC_STMT}"); fi
+            if [ -n "${AC_SHA}" ]; then ARGS+=(--expected-sha256 "${AC_SHA}"); fi
+            if [ -n "${AC_DSSE}" ]; then ARGS+=(--dsse "${AC_DSSE}"); fi
+            if [ -n "${AC_PUBKEY}" ]; then ARGS+=(--pubkey "${AC_PUBKEY}"); fi
+            if [ "${AC_FORBID_SORRY}" = "true" ]; then ARGS+=(--forbid-sorry); fi
+            OUT="$("${BIN}" "${ARGS[@]}")"
             ;;
           *)
             echo "ERROR: unsupported mode: ${AC_MODE}" >&2
