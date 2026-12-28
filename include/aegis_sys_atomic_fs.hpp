@@ -83,6 +83,24 @@ inline bool fsync_retry(int fd) noexcept {
 inline bool fdatasync_retry(int fd) noexcept {
     while (true) {
         errno = 0;
+#if defined(__APPLE__)
+        if (::fcntl(fd, F_FULLFSYNC) == 0) {
+            return true;
+        }
+        if (errno == EINTR) {
+            continue;
+        }
+        if (errno == ENOTSUP || errno == EINVAL) {
+            errno = 0;
+            if (::fsync(fd) == 0) {
+                return true;
+            }
+            if (errno == EINTR) {
+                continue;
+            }
+        }
+        return false;
+#else
         if (::fdatasync(fd) == 0) {
             return true;
         }
@@ -90,6 +108,7 @@ inline bool fdatasync_retry(int fd) noexcept {
             continue;
         }
         return false;
+#endif
     }
 }
 

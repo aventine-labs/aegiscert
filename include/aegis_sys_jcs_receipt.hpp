@@ -32,6 +32,7 @@
 #include <openssl/x509.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
@@ -51,6 +52,9 @@
 #include <unistd.h>
 #include <utility>
 #include <vector>
+#if defined(__APPLE__)
+#include <xlocale.h>
+#endif
 
 namespace aegis::sys {
 
@@ -700,11 +704,24 @@ private:
         }
 
         double dv = 0.0;
+#if defined(__APPLE__)
+        std::string numBuf(token);
+        static locale_t cLocale = ::newlocale(LC_NUMERIC_MASK, "C", nullptr);
+        char* endPtr = nullptr;
+        errno = 0;
+        dv = (cLocale != nullptr) ? ::strtod_l(numBuf.c_str(), &endPtr, cLocale)
+                                  : std::strtod(numBuf.c_str(), &endPtr);
+        if (errno == ERANGE || endPtr != numBuf.c_str() + numBuf.size() || !std::isfinite(dv)) {
+            detail::set_err(errOut, "JSON number out of IEEE-754 double range");
+            return false;
+        }
+#else
         const auto dres = std::from_chars(token.data(), token.data() + token.size(), dv);
         if (dres.ec != std::errc{} || dres.ptr != token.data() + token.size() || !std::isfinite(dv)) {
             detail::set_err(errOut, "JSON number out of IEEE-754 double range");
             return false;
         }
+#endif
         out = JsonValue::make_double(dv);
         return true;
     }

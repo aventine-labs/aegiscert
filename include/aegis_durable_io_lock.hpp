@@ -41,6 +41,7 @@ namespace aegis::io {
 
 inline bool acquire_ofd_lock_fd(int fd, bool exclusive = true, bool nonBlocking = false) noexcept {
     if (fd < 0) return false;
+#if defined(__linux__)
     struct flock fl {};
     fl.l_type   = exclusive ? F_WRLCK : F_RDLCK;
     fl.l_whence = SEEK_SET;
@@ -55,29 +56,34 @@ inline bool acquire_ofd_lock_fd(int fd, bool exclusive = true, bool nonBlocking 
         }
         if (errno == EINTR) continue;
         if (errno == EINVAL) {
-            const int fallbackFlags = (exclusive ? LOCK_EX : LOCK_SH) | (nonBlocking ? LOCK_NB : 0);
-            while (true) {
-                errno = 0;
-                if (::flock(fd, fallbackFlags) == 0) return true;
-                if (errno == EINTR) continue;
-                return false;
-            }
+            break;
         }
+        return false;
+    }
+#endif
+    const int fallbackFlags = (exclusive ? LOCK_EX : LOCK_SH) | (nonBlocking ? LOCK_NB : 0);
+    while (true) {
+        errno = 0;
+        if (::flock(fd, fallbackFlags) == 0) return true;
+        if (errno == EINTR) continue;
         return false;
     }
 }
 
 inline void release_ofd_lock_fd(int fd) noexcept {
     if (fd < 0) return;
+#if defined(__linux__)
     struct flock fl {};
     fl.l_type   = F_UNLCK;
     fl.l_whence = SEEK_SET;
     fl.l_start  = 0;
     fl.l_len    = 0;
     fl.l_pid    = 0;
-    if (::fcntl(fd, F_OFD_SETLK, &fl) != 0 && errno == EINVAL) {
-        (void)::flock(fd, LOCK_UN);
+    if (::fcntl(fd, F_OFD_SETLK, &fl) == 0) {
+        return;
     }
+#endif
+    (void)::flock(fd, LOCK_UN);
 }
 
 inline bool pwrite_all_retry(int fd, const void* buf, size_t len, off_t offset) noexcept {
