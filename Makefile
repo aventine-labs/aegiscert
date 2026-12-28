@@ -72,16 +72,17 @@ lint:
 	$(CXX) -fsyntax-only -std=c++20 -Wall -Wextra -Werror $(OPENSSL3_CFLAGS) test/aegiscert_spec_fidelity_al_cap_0206_arch30_oracle.cpp
 
 test: build
-	$(CXX) $(ASANFLAGS) $(CXXFLAGS) test/aegiscert_public_oss_oracle.cpp $(LDFLAGS) -o bin/aegiscert-public-oracle-asan
-	$(CXX) $(OPTFLAGS) $(CXXFLAGS) test/aegiscert_public_oss_oracle.cpp $(LDFLAGS) -o bin/aegiscert-public-oracle-o3
-	$(CXX) $(ASANFLAGS) -std=c++20 -Wall -Wextra -Werror test/aegiscert_raw_and_dsse_arch30_oracle.cpp -o bin/aegiscert-raw-dsse-oracle-asan
-	$(CXX) $(ASANFLAGS) -std=c++20 -Wall -Wextra -Werror test/aegiscert_lean_audit_arch30_oracle.cpp -o bin/aegiscert-lean-audit-oracle-asan
-	$(CXX) $(ASANFLAGS) $(CXXFLAGS) test/aegiscert_spec_fidelity_al_cap_0206_arch30_oracle.cpp $(LDFLAGS) -o bin/aegiscert-spec-fid-oracle-asan
-	./bin/aegiscert-public-oracle-asan ./bin/aegiscert
-	./bin/aegiscert-public-oracle-o3 ./bin/aegiscert
-	./bin/aegiscert-raw-dsse-oracle-asan ./bin/aegiscert
-	./bin/aegiscert-lean-audit-oracle-asan ./bin/aegiscert
-	./bin/aegiscert-spec-fid-oracle-asan ./bin/aegiscert
+	@mkdir -p build
+	$(CXX) $(ASANFLAGS) $(CXXFLAGS) test/aegiscert_public_oss_oracle.cpp $(LDFLAGS) -o build/aegiscert-public-oracle-asan
+	$(CXX) $(OPTFLAGS) $(CXXFLAGS) test/aegiscert_public_oss_oracle.cpp $(LDFLAGS) -o build/aegiscert-public-oracle-o3
+	$(CXX) $(ASANFLAGS) -std=c++20 -Wall -Wextra -Werror test/aegiscert_raw_and_dsse_arch30_oracle.cpp -o build/aegiscert-raw-dsse-oracle-asan
+	$(CXX) $(ASANFLAGS) -std=c++20 -Wall -Wextra -Werror test/aegiscert_lean_audit_arch30_oracle.cpp -o build/aegiscert-lean-audit-oracle-asan
+	$(CXX) $(ASANFLAGS) $(CXXFLAGS) test/aegiscert_spec_fidelity_al_cap_0206_arch30_oracle.cpp $(LDFLAGS) -o build/aegiscert-spec-fid-oracle-asan
+	./build/aegiscert-public-oracle-asan ./bin/aegiscert
+	./build/aegiscert-public-oracle-o3 ./bin/aegiscert
+	./build/aegiscert-raw-dsse-oracle-asan ./bin/aegiscert
+	./build/aegiscert-lean-audit-oracle-asan ./bin/aegiscert
+	./build/aegiscert-spec-fid-oracle-asan ./bin/aegiscert
 
 clean:
-	rm -rf bin/ obj/ dist/ rocq/*.vo rocq/*.vok rocq/*.vos rocq/*.glob rocq/.*.aux
+	rm -rf bin/ build/ obj/ dist/ rocq/*.vo rocq/*.vok rocq/*.vos rocq/*.glob rocq/.*.aux
